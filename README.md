@@ -1,10 +1,11 @@
 # Brotherhood Chat
 
-For more private .
+- For more private .
 
-Host the server by yourself, make it your application, use with your friends .
+- Host the server by yourself, make it your application, use with your friends .
 
-Use PyInstaller to build desktop_app.py to Brotherhood.exe
+- Use PyInstaller to build desktop_app.py to Brotherhood.exe
+
 Build command : pyinstaller --onefile --icon="chat_icon.ico" --name="(what ever you want)" desktop_app.py
 
-Note : On Linux, use Wine to run Brotherhood.exe
+- Note : On Linux, use Wine to run Brotherhood.exe
