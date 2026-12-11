@@ -9,3 +9,5 @@
 Build command : pyinstaller --onefile --icon="chat_icon.ico" --name="(what ever you want)" desktop_app.py
 
 - Note : On Linux, use Wine to run Brotherhood.exe
+
+- When you send picture and video , you must download it to see, can't see it on app to protect the security
