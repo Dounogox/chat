@@ -2,15 +2,18 @@
 """Socket.IO backend for the Brotherhood desktop app."""
 from flask import Flask, request
 from flask_socketio import SocketIO, emit, join_room, leave_room
+import logging
 import os
 import base64
 import mimetypes
+import socket
 import subprocess
 import uuid
 from werkzeug.security import check_password_hash, generate_password_hash
 
 app = Flask(__name__, static_folder=None)
 app.config['SECRET_KEY'] = 'your-secret-key-here'
+logging.getLogger('werkzeug').disabled = True
 socketio = SocketIO(
     app,
     cors_allowed_origins="*",
@@ -18,18 +21,20 @@ socketio = SocketIO(
 )
 clients = {}
 rooms = {}
-UPLOAD_DIR = "uploaded_images"
-os.makedirs(UPLOAD_DIR, exist_ok=True)
 
+###Ghi nhận tên người dùng ngay khi client kết nối.
 @socketio.on('connect')
-def handle_connect():
-    print(f"[CONNECT] SID={request.sid}")
+def handle_connect(auth):
+    name = (auth or {}).get('name', '').strip()
+    print(f'[CONNECT] SID={request.sid} login as "{name}"')
 
+###Đưa client vào phòng chat và ghi nhận tên đăng nhập.
 def enter_chat_room(name, room_name):
     join_room(room_name)
-    clients[request.sid] = {'name': name, 'room': room_name}
-
-    print(f"[JOIN] {name} vào {room_name} ({request.sid})")
+    clients[request.sid] = {
+        'name': name,
+        'room': room_name,
+    }
     emit('room_joined', {'name': name, 'room': room_name})
     emit('message', {'data': f'Xin chào {name}! Bạn đang ở phòng {room_name}.'})
     socketio.emit(
@@ -40,6 +45,7 @@ def enter_chat_room(name, room_name):
     )
 
 
+###Xác thực dữ liệu và tạo phòng chat mới.
 @socketio.on('create_room')
 def handle_create_room(data):
     name = data.get('name', '').strip()
@@ -57,6 +63,7 @@ def handle_create_room(data):
     enter_chat_room(name, room_name)
 
 
+###Kiểm tra thông tin và cho client tham gia phòng hiện có.
 @socketio.on('join_room')
 def handle_join_room(data):
     name = data.get('name', '').strip()
@@ -70,13 +77,14 @@ def handle_join_room(data):
         emit('room_error', {'message': 'phòng chat không tồn tại'})
         return
     password_matches = check_password_hash(rooms[room_name], password)
-    print(f"[ROOM AUTH] room={room_name!r}, password_matches={password_matches}")
+
     if not password_matches:
         emit('room_error', {'message': 'Sai mật khẩu'})
         return
 
     enter_chat_room(name, room_name)
 
+###Nhận tin nhắn văn bản và phát tới các client trong phòng.
 @socketio.on('message')
 def handle_message(data):
     if request.sid not in clients:
@@ -93,6 +101,7 @@ def handle_message(data):
     else:
         socketio.emit('message', {'data': f"{name}: {msg}"}, to=room_name)
 
+###Xác thực dữ liệu ảnh hoặc video rồi phát tới phòng chat.
 def handle_media(data, media_type):
     data_key = 'imageData' if media_type == 'image' else 'videoData'
     if request.sid not in clients or not isinstance(data.get(data_key), str):
@@ -116,13 +125,7 @@ def handle_media(data, media_type):
         if not binary or len(binary) > max_size:
             raise ValueError('Media exceeds size limit')
 
-        extension = mimetypes.guess_extension(mime_type, strict=False) or '.bin'
-        safe_name = f'{uuid.uuid4().hex}{extension}'
-        path = os.path.join(UPLOAD_DIR, safe_name)
-        with open(path, "wb") as f:
-            f.write(binary)
-
-    except (OSError, ValueError) as error:
+    except ValueError as error:
         print(f"[MEDIA ERROR] {error}")
         return
 
@@ -135,26 +138,40 @@ def handle_media(data, media_type):
     }, to=room_name)
 
 
+###Xử lý sự kiện gửi ảnh.
 @socketio.on('image')
 def handle_image(data):
     handle_media(data, 'image')
 
 
+###Xử lý sự kiện gửi video.
 @socketio.on('video')
 def handle_video(data):
     handle_media(data, 'video')
 
+
+###Xử lý ngắt kết nối khi client đổi server hoặc tài khoản.
+@socketio.on('change_account')
+def handle_change_account(_data):
+    sid = request.sid
+    print(f"[DISCONNECT] SID={sid}", flush=True)
+    disconnect_user(sid)
+    return True
+
+
+###Xử lý khi client ngắt kết nối.
 @socketio.on('disconnect')
 def handle_disconnect():
     if request.sid in clients:
         disconnect_user(request.sid)
 
+
+###Xóa client khỏi phòng và thông báo người dùng đã rời phòng.
 def disconnect_user(sid):
     if sid in clients:
         client = clients[sid]
         name = client['name']
         room_name = client['room']
-        print(f"[DISCONNECT] {name} ({sid})")
         leave_room(room_name, sid=sid)
         del clients[sid]
         socketio.emit(
@@ -163,7 +180,18 @@ def disconnect_user(sid):
             to=room_name
         )
 
-if __name__ == '__main__':
-    print("Socket.IO backend đang chạy")
-    socketio.run(app, host='0.0.0.0', port=5000, debug=False)
 
+###Lấy địa chỉ IP LAN đang dùng để kết nối ra ngoài.
+def get_local_ip():
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as connection:
+            connection.connect(('8.8.8.8', 80))
+            return connection.getsockname()[0]
+    except OSError:
+        return '127.0.0.1'
+
+
+if __name__ == '__main__':
+    ###Khởi động server Socket.IO trên mọi giao diện mạng.
+    print(f" * Running on http://{get_local_ip()}:5000")
+    socketio.run(app, host='0.0.0.0', port=5000, debug=False)

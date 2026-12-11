@@ -4,14 +4,12 @@ import base64
 import mimetypes
 import os
 import sys
-import tempfile
 import threading
 from urllib.parse import urlparse
 
 import socketio
 from PySide6.QtCore import QObject, Qt, Signal, QTimer
-from PySide6.QtGui import QCloseEvent, QDesktopServices, QPixmap
-from PySide6.QtCore import QUrl
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -28,12 +26,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-
 MAX_IMAGE_SIZE = 5 * 1024 * 1024
 MAX_VIDEO_SIZE = 100 * 1024 * 1024
 DEFAULT_SERVER_URL = ""
-
-
 class ClientSignals(QObject):
     connected = Signal()
     disconnected = Signal()
@@ -44,6 +39,7 @@ class ClientSignals(QObject):
 
 
 class ChatClient:
+    ###Khởi tạo Socket.IO client và đăng ký các sự kiện.
     def __init__(self, signals):
         self.signals = signals
         self.socket = socketio.Client(
@@ -61,31 +57,48 @@ class ChatClient:
             lambda data: self.signals.room_error.emit(data.get("message", "Lỗi phòng chat.")),
         )
 
-    def connect(self, server_url):
+    ###Kết nối server trên luồng riêng để không chặn giao diện.
+    def connect(self, server_url, name):
         threading.Thread(
             target=self._connect,
-            args=(server_url,),
+            args=(server_url, name),
             name="chat-server-connection",
             daemon=True,
         ).start()
 
-    def _connect(self, server_url):
+    ###Gửi tên người dùng khi bắt đầu phiên Socket.IO
+    def _connect(self, server_url, name):
         try:
-            self.socket.connect(server_url, wait_timeout=15)
+            self.socket.connect(
+                server_url,
+                auth={"name": name},
+                wait_timeout=15,
+            )
         except Exception as error:
             self.signals.connection_error.emit(str(error))
 
-    def emit(self, event, data):
+    ###Gửi sự kiện khi kết nối còn hoạt động.
+    def emit(self, event, data, callback=None):
         if self.socket.connected:
-            self.socket.emit(event, data)
+            self.socket.emit(event, data, callback=callback)
 
+    ###Ngắt kết nối Socket.IO hiện tại.
     def disconnect(self):
         if self.socket.connected:
             self.socket.disconnect()
 
 
 class ChatMessage(QWidget):
-    def __init__(self, text, own=False, system=False, image_data=None, video_path=None, video_name=None):
+    def __init__(
+        self,
+        text,
+        own=False,
+        system=False,
+        media_bytes=None,
+        media_name=None,
+        media_type=None,
+    ):
+        ###Tạo một dòng tin nhắn hoặc tệp media trong giao diện.
         super().__init__()
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         row = QHBoxLayout(self)
@@ -120,34 +133,36 @@ class ChatMessage(QWidget):
         text_row.addWidget(label, 1)
         content.addLayout(text_row)
 
-        if image_data:
-            try:
-                encoded = image_data.split(",", 1)[1]
-                image_bytes = base64.b64decode(encoded, validate=True)
-                image = QPixmap()
-                if image.loadFromData(image_bytes):
-                    preview = QLabel()
-                    preview.setPixmap(
-                        image.scaled(
-                            520,
-                            360,
-                            Qt.AspectRatioMode.KeepAspectRatio,
-                            Qt.TransformationMode.SmoothTransformation,
-                        )
-                    )
-                    content.addWidget(preview)
-            except (IndexError, ValueError):
-                pass
+        if media_bytes:
+            media_status = QLabel()
+            media_status.setTextFormat(Qt.TextFormat.PlainText)
+            media_status.hide()
 
-        if video_path:
-            video_label = QLabel(video_name or "Video")
-            video_label.setTextFormat(Qt.TextFormat.PlainText)
-            content.addWidget(video_label)
-            play_button = QPushButton("▶  Mở video")
-            play_button.clicked.connect(
-                lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(video_path))
-            )
-            content.addWidget(play_button)
+            def download_media():
+                path, _ = QFileDialog.getSaveFileName(
+                    self,
+                    "Lưu tệp",
+                    media_name or ("image" if media_type == "image" else "video"),
+                )
+                if not path:
+                    return
+                try:
+                    with open(path, "wb") as media_file:
+                        media_file.write(media_bytes)
+                    media_status.hide()
+                except OSError as error:
+                    media_status.setText(f"Không lưu được tệp: {error}")
+                    media_status.show()
+
+            actions = QHBoxLayout()
+            actions.setContentsMargins(0, 0, 0, 0)
+
+            download_button = QPushButton("⬇  Tải về")
+            download_button.clicked.connect(download_media)
+            actions.addWidget(download_button)
+            actions.addStretch(1)
+            content.addLayout(actions)
+            content.addWidget(media_status)
 
         if system:
             row.addStretch(1)
@@ -162,6 +177,7 @@ class ChatMessage(QWidget):
 
 
 class ChatWindow(QMainWindow):
+    ###Khởi tạo cửa sổ và kết nối các tín hiệu giao diện.
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Brotherhood Chat")
@@ -174,8 +190,6 @@ class ChatWindow(QMainWindow):
         self.room = ""
         self.connected = False
         self.connecting = False
-        self.media_temp_dir = tempfile.TemporaryDirectory(prefix="brotherhood-chat-")
-
         self.signals.connected.connect(self._on_connected)
         self.signals.disconnected.connect(self._on_disconnected)
         self.signals.connection_error.connect(self._on_connection_error)
@@ -190,6 +204,7 @@ class ChatWindow(QMainWindow):
         self._build_chat_page()
         self.pages.setCurrentWidget(self.connection_page)
 
+    ###Xây dựng trang nhập server và tên người dùng.
     def _build_connection_page(self):
         self.connection_page = QWidget()
         outer = QVBoxLayout(self.connection_page)
@@ -230,6 +245,7 @@ class ChatWindow(QMainWindow):
         outer.addStretch(1)
         self.pages.addWidget(self.connection_page)
 
+    ###Xây dựng trang tạo hoặc tham gia phòng.
     def _build_room_page(self):
         self.room_page = QWidget()
         outer = QVBoxLayout(self.room_page)
@@ -282,6 +298,7 @@ class ChatWindow(QMainWindow):
         outer.addStretch(1)
         self.pages.addWidget(self.room_page)
 
+    ###Xây dựng giao diện phòng chat và thanh gửi tệp.
     def _build_chat_page(self):
         self.chat_page = QWidget()
         layout = QVBoxLayout(self.chat_page)
@@ -343,12 +360,14 @@ class ChatWindow(QMainWindow):
         self.pages.addWidget(self.chat_page)
 
     @staticmethod
+    ###Tạo nhãn cho trường nhập liệu.
     def _field_label(text):
         label = QLabel(text)
         label.setObjectName("fieldLabel")
         return label
 
     @staticmethod
+    ###Tạo nhãn thông báo lỗi có thể ẩn.
     def _error_label():
         label = QLabel()
         label.setObjectName("errorLabel")
@@ -357,6 +376,7 @@ class ChatWindow(QMainWindow):
         return label
 
     @staticmethod
+    ###Chuẩn hóa URL server và kiểm tra định dạng.
     def _normalized_server_url(value):
         value = value.strip()
         if not value:
@@ -368,6 +388,7 @@ class ChatWindow(QMainWindow):
             raise ValueError("Địa chỉ server phải bắt đầu bằng http:// hoặc https://.")
         return value.rstrip("/")
 
+    ###Xác thực dữ liệu rồi bắt đầu kết nối server.
     def _connect_to_server(self):
         if self.connecting or self.connected:
             return
@@ -386,8 +407,9 @@ class ChatWindow(QMainWindow):
         self.connection_button.setEnabled(False)
         self.connection_button.setText("Đang kết nối...")
         self._show_connection_error("")
-        self.client.connect(server_url)
+        self.client.connect(server_url, name)
 
+    ###Cập nhật giao diện khi Socket.IO kết nối thành công.
     def _on_connected(self):
         self.connected = True
         self.connecting = False
@@ -396,11 +418,13 @@ class ChatWindow(QMainWindow):
         self.room_error_label.hide()
         self.pages.setCurrentWidget(self.room_page)
 
+    ###Cập nhật trạng thái khi mất kết nối.
     def _on_disconnected(self):
         self.connected = False
         self.connecting = False
         self.connection_status.setText("Mất kết nối")
 
+    ###Hiển thị lỗi kết nối và cho phép thử lại.
     def _on_connection_error(self, message):
         self.connecting = False
         self.connection_button.setEnabled(True)
@@ -409,14 +433,17 @@ class ChatWindow(QMainWindow):
             f"Không kết nối được server. Kiểm tra địa chỉ và trạng thái server. {message}"
         )
 
+    ###Hiển thị hoặc ẩn thông báo lỗi kết nối.
     def _show_connection_error(self, message):
         self.connection_error_label.setText(message)
         self.connection_error_label.setVisible(bool(message))
 
+    ###Hiển thị lỗi liên quan đến phòng chat.
     def _show_room_error(self, message):
         self.room_error_label.setText(message)
         self.room_error_label.show()
 
+    ###Gửi yêu cầu tạo hoặc tham gia phòng.
     def _submit_room(self, event):
         if not self.connected:
             self._show_room_error("Kết nối server đã bị ngắt. Hãy kết nối lại.")
@@ -433,12 +460,15 @@ class ChatWindow(QMainWindow):
             {"name": self.name, "room": room_name, "password": password},
         )
 
+    ###Gửi yêu cầu tạo phòng mới.
     def _create_room(self):
         self._submit_room("create_room")
 
+    ###Gửi yêu cầu tham gia phòng hiện có.
     def _join_room(self):
         self._submit_room("join_room")
 
+    ###Chuyển sang giao diện chat sau khi vào phòng.
     def _on_room_joined(self, data):
         self.room = data.get("room", "")
         self.password_input.clear()
@@ -448,6 +478,7 @@ class ChatWindow(QMainWindow):
         self.pages.setCurrentWidget(self.chat_page)
         self.message_input.setFocus()
 
+    ###Xóa các tin nhắn cũ trước khi vào phòng mới.
     def _clear_messages(self):
         while self.messages_layout.count() > 1:
             item = self.messages_layout.takeAt(0)
@@ -455,6 +486,7 @@ class ChatWindow(QMainWindow):
             if widget is not None:
                 widget.deleteLater()
 
+    ###Giải mã media và thêm tin nhắn vào giao diện.
     def _on_message(self, data):
         text = str(data.get("data", data))
         system = any(
@@ -463,33 +495,23 @@ class ChatWindow(QMainWindow):
         )
         own = text.startswith(f"{self.name}:") or text.startswith(f"{self.name} đã gửi")
         media_type = data.get("type")
-        image_data = data.get("imageData") if media_type == "image" else None
-        video_path = None
-        video_name = None
-        if media_type == "video":
+        media_bytes = None
+        media_name = data.get("fileName")
+        if media_type in ("image", "video"):
             try:
-                video_data = data["videoData"]
-                encoded = video_data.split(",", 1)[1]
-                video_bytes = base64.b64decode(encoded, validate=True)
-                mime_type = data.get("fileType") or video_data.split(";", 1)[0][5:]
-                extension = mimetypes.guess_extension(mime_type, strict=False) or ".mp4"
-                with tempfile.NamedTemporaryFile(
-                    dir=self.media_temp_dir.name,
-                    suffix=extension,
-                    delete=False,
-                ) as video_file:
-                    video_file.write(video_bytes)
-                    video_path = video_file.name
-                video_name = data.get("fileName", "Video")
+                data_key = "imageData" if media_type == "image" else "videoData"
+                media_data = data[data_key]
+                encoded = media_data.split(",", 1)[1]
+                media_bytes = base64.b64decode(encoded, validate=True)
             except (IndexError, KeyError, OSError, ValueError):
-                video_path = None
+                media_bytes = None
         message = ChatMessage(
             text,
             own=own,
             system=system,
-            image_data=image_data,
-            video_path=video_path,
-            video_name=video_name,
+            media_bytes=media_bytes,
+            media_name=media_name,
+            media_type=media_type,
         )
         self.messages_layout.insertWidget(self.messages_layout.count() - 1, message)
         QTimer.singleShot(
@@ -499,12 +521,14 @@ class ChatWindow(QMainWindow):
             ),
         )
 
+    ###Gửi tin nhắn văn bản khi đang kết nối.
     def _send_message(self):
         text = self.message_input.text().strip()
         if text and self.connected:
             self.client.emit("message", {"message": text})
             self.message_input.clear()
 
+    ###Chọn, đọc và gửi ảnh hoặc video.
     def _send_media(self):
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -540,22 +564,30 @@ class ChatWindow(QMainWindow):
         except OSError as error:
             self._on_message({"data": f"Không đọc được tệp: {error}"})
 
+    ###Rời phòng nhưng giữ kết nối với server.
     def _leave_room(self):
         self.client.emit("message", {"message": "{quit}"})
         self.room = ""
         self.pages.setCurrentWidget(self.room_page)
 
+    ###Thông báo server rồi ngắt kết nối để đổi tài khoản.
     def _return_to_connection(self):
-        self.client.disconnect()
+        self.client.emit(
+            "change_account",
+            {},
+            callback=lambda _ack: self.client.disconnect(),
+        )
         self.connected = False
         self.connecting = False
         self.pages.setCurrentWidget(self.connection_page)
 
+    ###Ngắt kết nối trước khi đóng ứng dụng.
     def closeEvent(self, event: QCloseEvent):
         self.client.disconnect()
         event.accept()
 
 
+###Áp dụng giao diện tối cho toàn bộ ứng dụng.
 def apply_theme(app):
     app.setStyle("Fusion")
     app.setStyleSheet(
@@ -600,6 +632,7 @@ def apply_theme(app):
     )
 
 
+###Khởi chạy cửa sổ ứng dụng desktop.
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Brotherhood Chat")
