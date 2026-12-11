@@ -3,3 +3,4 @@ flask-socketio
 python-socketio[client]
 requests
 PySide6
+Werkzeug
