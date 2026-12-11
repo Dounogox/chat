@@ -5,6 +5,7 @@
 - Host the server by yourself, make it your application, use with your friends .
 
 - Use PyInstaller to build desktop_app.py to Brotherhood.exe
+Before build app, install all package in requirements.txt and requirements-build.txt
 
 Build command : pyinstaller --onefile --icon="chat_icon.ico" --name="(what ever you want)" desktop_app.py
 
